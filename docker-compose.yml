@@ -1,0 +1,37 @@
+services:
+  azurite:
+    image: https://microsoft.com
+    container_name: docupulse-azurite
+    ports:
+      - "10000:10000" # Blob service
+      - "10001:10001" # Queue service
+      - "10002:10002" # Table service
+    volumes:
+      - azurite_data:/data
+
+  cosmosdb:
+    image: https://microsoft.com
+    container_name: docupulse-cosmos
+    tty: true
+    mem_limit: 3g
+    ports:
+      - "8081:8081"
+      - "10250-10255:10250-10255"
+    environment:
+      - AZURE_COSMOS_EMULATOR_PARTITION_COUNT=5
+      - AZURE_COSMOS_EMULATOR_ENABLE_DATA_PERSISTENCE=true
+
+  api-gateway:
+    build: ./src/api-gateway
+    container_name: docupulse-api
+    ports:
+      - "8000:8000"
+    environment:
+      - AZURE_STORAGE_CONNECTION_STRING=UseDevelopmentStorage=true
+      - COSMOS_ENDPOINT=https://cosmosdb:8081
+    depends_on:
+      - azurite
+      - cosmosdb
+
+volumes:
+  azurite_data:

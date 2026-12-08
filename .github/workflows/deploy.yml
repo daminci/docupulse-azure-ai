@@ -1,0 +1,51 @@
+name: Build and Deploy DocuPulse
+
+on:
+  push:
+    branches: [ main ]
+
+env:
+  ACR_NAME: docupulseacr
+  RESOURCE_GROUP: docupulse-rg
+  CONTAINER_APP_NAME: docupulse-api
+  FUNCTION_APP_NAME: docupulse-worker
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Build & Push API Gateway Docker Image
+        run: |
+          az acr login --name ${{ env.ACR_NAME }}
+          docker build -t ${{ env.ACR_NAME }}.azurecr.io/api-gateway:${{ github.sha }} ./src/api-gateway
+          docker push ${{ env.ACR_NAME }}.azurecr.io/api-gateway:${{ github.sha }}
+
+      - name: Deploy to Azure Container Apps
+        run: |
+          az containerapp update \
+            --name ${{ env.CONTAINER_APP_NAME }} \
+            --resource-group ${{ env.RESOURCE_GROUP }} \
+            --image ${{ env.ACR_NAME }}.azurecr.io/api-gateway:${{ github.sha }}
+
+      - name: Set up Python for Worker Function
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Function Dependencies
+        run: |
+          pip install --target="./src/worker-function/.python_packages/lib/site-packages" -r ./src/worker-function/requirements.txt
+
+      - name: Deploy Azure Function
+        uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ env.FUNCTION_APP_NAME }}
+          package: ./src/worker-function

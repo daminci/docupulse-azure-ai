@@ -1,0 +1,9 @@
+{
+  "$schema": "https://azure.com",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "projectName": {
+      "value": "docupulse"
+    }
+  }
+}
