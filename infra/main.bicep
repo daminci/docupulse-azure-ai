@@ -74,26 +74,10 @@ resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
         paths: [ '/doc_id' ]
         kind: 'Hash'
       }
-      vectorEmbeddingPolicy: {
-        vectorEmbeddings: [
-          {
-            path: '/embedding'
-            dataType: 'float32'
-            distanceFunction: 'cosine'
-            dimensions: 1536
-          }
-        ]
-      }
       indexingPolicy: {
         indexingMode: 'consistent'
         includedPaths: [ { path: '/*' } ]
         excludedPaths: [ { path: '/embedding/*' } ]
-        vectorIndexes: [
-          {
-            path: '/embedding'
-            type: 'quantizedFlat'
-          }
-        ]
       }
     }
   }
