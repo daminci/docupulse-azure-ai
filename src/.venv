@@ -1,0 +1,3 @@
+cd docupulse-azure-ai
+
+python -m venv .venv
