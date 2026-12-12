@@ -59,7 +59,7 @@ def vectorize_document(azservicebus: func.ServiceBusMessage):
     for idx, chunk in enumerate(chunks):
         emb_resp = aoai_client.embeddings.create(
             input=chunk,
-            model=os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT", "text-embedding-3-small")
+            model=os.getenv("AZURE_OPENAI_EMBED_DEPLOYMENT", "text-embedding-3-small")
         )
         vector = emb_resp.data[0].embedding
 
@@ -68,7 +68,7 @@ def vectorize_document(azservicebus: func.ServiceBusMessage):
             "doc_id": doc_id,
             "filename": filename,
             "chunk_index": idx,
-            "text": chunk,
+            "chunk_text": chunk,
             "embedding": vector
         })
 

@@ -15,6 +15,8 @@ BLOB_CONN_STR = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
 SB_CONN_STR = os.getenv("SERVICE_BUS_CONNECTION_STRING")
 COSMOS_ENDPOINT = os.getenv("COSMOS_ENDPOINT")
 COSMOS_KEY = os.getenv("COSMOS_KEY")
+EMBED_DEPLOYMENT = os.getenv("AZURE_OPENAI_EMBED_DEPLOYMENT", "text-embedding-3-small")
+CHAT_DEPLOYMENT = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-4o")
 
 aoai_client = AzureOpenAI(
     api_key=os.getenv("AZURE_OPENAI_KEY"),
@@ -27,9 +29,11 @@ sb_client = ServiceBusClient.from_connection_string(SB_CONN_STR)
 cosmos_client = CosmosClient(COSMOS_ENDPOINT, credential=COSMOS_KEY)
 container = cosmos_client.get_database_client("docupulse").get_container_client("vectors")
 
+
 class AskRequest(BaseModel):
     question: str
     top_k: int = 3
+
 
 @app.post("/upload")
 async def upload_document(file: UploadFile = File(...)):
@@ -38,7 +42,7 @@ async def upload_document(file: UploadFile = File(...)):
 
     doc_id = str(uuid.uuid4())
     blob_name = f"{doc_id}_{file.filename}"
-    
+
     # 1. Upload file to Blob Storage
     blob_client = blob_service.get_blob_client(container="documents", blob=blob_name)
     file_bytes = await file.read()
@@ -51,42 +55,65 @@ async def upload_document(file: UploadFile = File(...)):
 
     return {"doc_id": doc_id, "blob_name": blob_name, "status": "queued"}
 
+
 @app.post("/ask")
 async def ask_question(payload: AskRequest):
-    # 1. Embed the user's question
-    emb_resp = aoai_client.embeddings.create(
-        input=payload.question,
-        model=os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT", "text-embedding-3-small")
-    )
-    query_vector = emb_resp.data[0].embedding
+    if not payload.question.strip():
+        raise HTTPException(status_code=400, detail="Question cannot be empty")
 
-    # 2. Vector similarity search in Cosmos DB NoSQL
-    query = """
-    SELECT TOP @top_k c.text, c.filename, VectorDistance(c.embedding, @embedding) AS similarity
-    FROM c
-    ORDER BY VectorDistance(c.embedding, @embedding)
-    """
+    # 1. Generate vector embedding for the user's question
+    embed_resp = aoai_client.embeddings.create(
+        input=payload.question,
+        model=EMBED_DEPLOYMENT
+    )
+    query_vector = embed_resp.data[0].embedding
+
+    # 2. Perform vector similarity search in Azure Cosmos DB
+    query = (
+        "SELECT TOP @top_k c.doc_id, c.filename, c.chunk_text, "
+        "VectorDistance(c.embedding, @embedding) AS similarity_score "
+        "FROM c ORDER BY VectorDistance(c.embedding, @embedding)"
+    )
+    parameters = [
+        {"name": "@top_k", "value": payload.top_k},
+        {"name": "@embedding", "value": query_vector}
+    ]
     results = list(container.query_items(
         query=query,
-        parameters=[
-            {"name": "@top_k", "value": payload.top_k},
-            {"name": "@embedding", "value": query_vector}
-        ],
+        parameters=parameters,
         enable_cross_partition_query=True
     ))
 
-    context = "\n\n".join([f"[{r['filename']}]: {r['text']}" for r in results])
+    if not results:
+        return {"answer": "No relevant documents found to answer your question.", "sources": []}
 
-    # 3. Generate RAG answer using Chat Completion
+    # 3. Build context and generate grounded answer with Azure OpenAI
+    context_blocks = [f"[{r['filename']}]: {r['chunk_text']}" for r in results]
+    context_text = "\n\n".join(context_blocks)
+
     chat_resp = aoai_client.chat.completions.create(
-        model=os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-4o-mini"),
+        model=CHAT_DEPLOYMENT,
+        temperature=0.2,
         messages=[
-            {"role": "system", "content": "Answer strictly using the provided context."},
-            {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {payload.question}"}
+            {
+                "role": "system",
+                "content": (
+                    "You are a helpful assistant. Answer the user's question using ONLY "
+                    "the provided document excerpts. If the answer is not in the context, "
+                    "say you do not have enough information."
+                )
+            },
+            {
+                "role": "user",
+                "content": f"Context:\n{context_text}\n\nQuestion: {payload.question}"
+            }
         ]
     )
 
     return {
         "answer": chat_resp.choices[0].message.content,
-        "sources": [r["filename"] for r in results]
+        "sources": [
+            {"doc_id": r["doc_id"], "filename": r["filename"], "score": r["similarity_score"]}
+            for r in results
+        ]
     }
