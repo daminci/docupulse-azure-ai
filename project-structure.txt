@@ -1,0 +1,50 @@
+Folder PATH listing for volume Windows
+Volume serial number is 54D7-02B3
+C:.
+|   .env
+|   .gitignore
+|   docker-compose.yml
+|   docupulse-azure-ai.code-workspace
+|   image-1.png
+|   image.png
+|   notes
+|   project-structure.txt
+|   pyproject.toml
+|   python-azure-import-troubleshooting.md
+|   README.md
+|   setup_docupulse.ps1.tmp
+|   
++---.github
+|   \---workflows
+|           deploy.yml
+|           
++---.vscode
+|       settings.json
+|       
++---infra
+|       main.bicep
+|       parameters.json
+|       
+\---src
+    |   .venv
+    |   requirements.txt
+    |   __init__.py
+    |   
+    +---api_gateway
+    |       Dockerfile
+    |       main.py
+    |       requirements.txt
+    |       __init__.py
+    |       
+    +---tests
+    |       test_api_gateway.py
+    |       test_worker_function.py
+    |       upload
+    |       
+    \---worker_function
+            function_app.py
+            host.json
+            local.settings.json
+            requirements.txt
+            __init__.py
+            

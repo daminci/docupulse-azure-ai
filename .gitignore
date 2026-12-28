@@ -8,6 +8,15 @@ venv/
 !.env.example
 local.settings.json
 
+# Azure Functions local settings
+local.settings.json
+
+# Azure Functions packaging artifacts
+.python_packages/
+__blobstorage__/
+__queuestorage__/
+azurite/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -17,20 +26,16 @@ venv/
 env/
 .pytest_cache/
 
-# Azure Functions packaging artifacts
-.python_packages/
-__blobstorage__/
-__queuestorage__/
-azurite/
-
 # IDE & OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 
-# Azure Functions local settings
-local.settings.json
+# Local documentation
+/docs/
 
-# Environment files
-.env
+# Local Cosmos DB Emulator certificates
+/certs/*.pem
+/certs/*.cer
+

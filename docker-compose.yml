@@ -22,7 +22,7 @@ services:
       - AZURE_COSMOS_EMULATOR_ENABLE_DATA_PERSISTENCE=true
 
   api-gateway:
-    build: ./src/api-gateway
+    build: ./src/api_gateway
     container_name: docupulse-api
     ports:
       - "8000:8000"

@@ -7,10 +7,12 @@ from azure.storage.blob import BlobServiceClient
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from azure.cosmos import CosmosClient
 from openai import AzureOpenAI
+from datetime import datetime, timezone
+from azure.cosmos.exceptions import CosmosResourceNotFoundError
 
 app = FastAPI(title="DocuPulse API Gateway")
 
-# Environment Configuration
+# Environment Configuration, sunt citite din .env.example
 BLOB_CONN_STR = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
 SB_CONN_STR = os.getenv("SERVICE_BUS_CONNECTION_STRING")
 COSMOS_ENDPOINT = os.getenv("COSMOS_ENDPOINT")
@@ -26,9 +28,24 @@ aoai_client = AzureOpenAI(
 
 blob_service = BlobServiceClient.from_connection_string(BLOB_CONN_STR)
 sb_client = ServiceBusClient.from_connection_string(SB_CONN_STR)
-cosmos_client = CosmosClient(COSMOS_ENDPOINT, credential=COSMOS_KEY)
-container = cosmos_client.get_database_client("docupulse").get_container_client("vectors")
 
+COSMOS_IS_EMULATOR = os.getenv(
+    "COSMOS_IS_EMULATOR", "false"
+).lower() == "true"
+
+cosmos_client = CosmosClient(
+    COSMOS_ENDPOINT,
+    credential=COSMOS_KEY,
+    connection_mode="Gateway",
+    enable_endpoint_discovery=not COSMOS_IS_EMULATOR
+)
+
+container = cosmos_client.get_database_client("docupulse").get_container_client("vectors")
+documents_container = (
+    cosmos_client
+    .get_database_client("docupulse")
+    .get_container_client("documents")
+)
 
 class AskRequest(BaseModel):
     question: str
@@ -47,6 +64,16 @@ async def upload_document(file: UploadFile = File(...)):
     blob_client = blob_service.get_blob_client(container="documents", blob=blob_name)
     file_bytes = await file.read()
     blob_client.upload_blob(file_bytes, overwrite=True)
+
+    documents_container.create_item({
+    "id": doc_id,
+    "doc_id": doc_id,
+    "filename": file.filename,
+    "blob_name": blob_name,
+    "status": "queued",
+    "chunk_count": 0,
+    "created_at": datetime.now(timezone.utc).isoformat()
+})
 
     # 2. Publish message to Service Bus Queue
     payload = json.dumps({"doc_id": doc_id, "blob_name": blob_name, "filename": file.filename})
@@ -117,3 +144,25 @@ async def ask_question(payload: AskRequest):
             for r in results
         ]
     }
+
+@app.get("/documents/{doc_id}")
+def get_document_status(doc_id: str):
+    try:
+        document = documents_container.read_item(
+            item=doc_id,
+            partition_key=doc_id
+        )
+
+        return {
+            "doc_id": document["doc_id"],
+            "filename": document["filename"],
+            "status": document["status"],
+            "chunk_count": document.get("chunk_count", 0),
+            "created_at": document.get("created_at")
+        }
+
+    except CosmosResourceNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )

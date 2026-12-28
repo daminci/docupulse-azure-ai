@@ -12,14 +12,78 @@ from pypdf import PdfReader
 app = func.FunctionApp()
 
 blob_service = BlobServiceClient.from_connection_string(os.getenv("AZURE_STORAGE_CONNECTION_STRING"))
-cosmos_client = CosmosClient(os.getenv("COSMOS_ENDPOINT"), credential=os.getenv("COSMOS_KEY"))
+# cosmos_client = CosmosClient(os.getenv("COSMOS_ENDPOINT"), credential=os.getenv("COSMOS_KEY"))
+
+from pathlib import Path
+from azure.cosmos import CosmosClient
+from azure.cosmos.documents import SSLConfiguration
+
+COSMOS_IS_EMULATOR = os.getenv(
+    "COSMOS_IS_EMULATOR", "false"
+).lower() == "true"
+
+cosmos_options = {
+    "connection_mode": "Gateway",
+    "enable_endpoint_discovery": not COSMOS_IS_EMULATOR,
+}
+
+if COSMOS_IS_EMULATOR:
+    cert_path = (
+        Path(__file__).resolve().parents[2]
+        / "certs"
+        / "cosmos-emulator.pem"
+    )
+
+    if not cert_path.is_file():
+        raise FileNotFoundError(
+            f"Cosmos emulator certificate missing: {cert_path}"
+        )
+
+    ssl_config = SSLConfiguration()
+    ssl_config.SSLCaCerts = str(cert_path)
+
+    cosmos_options["ssl_config"] = ssl_config
+
+cosmos_client = CosmosClient(
+    os.getenv("COSMOS_ENDPOINT"),
+    credential=os.getenv("COSMOS_KEY"),
+    **cosmos_options
+)
+
 container = cosmos_client.get_database_client("docupulse").get_container_client("vectors")
 
-aoai_client = AzureOpenAI(
-    api_key=os.getenv("AZURE_OPENAI_KEY"),
-    api_version="2024-06-01",
-    azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT")
-)
+import hashlib
+
+
+def generate_embedding(text: str) -> list[float]:
+    if AI_MODE == "mock":
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+
+        return [
+            float(digest[i % len(digest)]) / 255.0
+            for i in range(1536)
+        ]
+
+    response = aoai_client.embeddings.create(
+        input=text,
+        model=os.getenv(
+            "AZURE_OPENAI_EMBED_DEPLOYMENT",
+            "text-embedding-3-small"
+        )
+    )
+
+    return response.data[0].embedding
+
+AI_MODE = os.getenv("DOCUPULSE_AI_MODE", "azure").lower()
+
+if AI_MODE == "azure":
+    aoai_client = AzureOpenAI(
+        api_key=os.getenv("AZURE_OPENAI_KEY"),
+        api_version="2024-06-01",
+        azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT")
+    )
+else:
+    aoai_client = None
 
 def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 150) -> list[str]:
     chunks = []
@@ -29,11 +93,15 @@ def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 150) -> list[st
         start += chunk_size - overlap
     return chunks
 
+""" Add "ServiceBusConnection": "<your-connection-string>" 
+to your Azure Function's local.settings.json (or App Settings)."""
+
 @app.service_bus_queue_trigger(
     arg_name="azservicebus",
     queue_name="doc-processing-queue",
-    connection="ServiceBusConnection"
+    connection="ServiceBusConnection" 
 )
+
 def vectorize_document(azservicebus: func.ServiceBusMessage):
     msg = json.loads(azservicebus.get_body().decode("utf-8"))
     blob_name = msg["blob_name"]
@@ -57,11 +125,13 @@ def vectorize_document(azservicebus: func.ServiceBusMessage):
 
     # 3. Generate embeddings and upsert into Cosmos DB
     for idx, chunk in enumerate(chunks):
-        emb_resp = aoai_client.embeddings.create(
+        """ emb_resp = aoai_client.embeddings.create(
             input=chunk,
             model=os.getenv("AZURE_OPENAI_EMBED_DEPLOYMENT", "text-embedding-3-small")
         )
-        vector = emb_resp.data[0].embedding
+        vector = emb_resp.data[0].embedding """
+
+        vector = generate_embedding(chunk)
 
         container.upsert_item({
             "id": f"{doc_id}_{idx}",
