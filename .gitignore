@@ -1,41 +1,127 @@
-# Virtual environments
-.venv/
-venv/
+# DocuPulse Azure AI - repository root .gitignore
+# ------------------------------------------------------------
 
-# Environment & Secrets
-.env
-.env.*
-!.env.example
-local.settings.json
+# Local reference documentation (requested: exclude entire folder)
+/docs/
 
-# Azure Functions local settings
-local.settings.json
-
-# Azure Functions packaging artifacts
-.python_packages/
-__blobstorage__/
-__queuestorage__/
-azurite/
-
-# Python
+# Python bytecode and caches
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pyre/
+.pytype/
+.hypothesis/
+.tox/
+.nox/
+.pyright/
+
+# Virtual environments (including src/worker_function/.venv)
 .venv/
 venv/
 env/
-.pytest_cache/
+ENV/
+.python-version.local
 
-# IDE & OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
+# Python build and package artefacts
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+*.whl
+pip-wheel-metadata/
+*.spec
 
-# Local documentation
-/docs/
+# Test and coverage output
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+*.py.cover
+junit.xml
+test-results/
 
-# Local Cosmos DB Emulator certificates
+# Local environment variables and secrets (any directory)
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.secret
+*.secrets
+*.secret.json
+secrets.json
+credentials.json
+*.credentials.json
+
+# Azure Functions local-only settings and generated runtime files
+local.settings.json
+local.settings.*.json
+!local.settings.example.json
+.azurefunctions/
+.azurefunctions-core-tools/
+.azure/
+__azurite*/
+__blobstorage*/
+__queuestorage*/
+__tablestorage*/
+
+# Local Cosmos DB emulator certificates and private keys
 /certs/*.pem
 /certs/*.cer
+/certs/*.crt
+/certs/*.pfx
+/certs/*.p12
+/certs/*.key
+*.pfx
+*.p12
+*.key
 
+# Azurite, Cosmos and SQL Server local data/logs
+azurite-data/
+cosmos-data/
+mssql-data/
+*.mdf
+*.ldf
+*.ndf
+*.bak
+*.trn
+*.log
+logs/
+
+# Local Docker Compose overrides (keep main compose files tracked)
+docker-compose.override.yml
+docker-compose.local.yml
+compose.override.yaml
+compose.local.yaml
+
+# Editors and OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.vs/
+*.suo
+*.user
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Scratch files and local experiments
+.tmp/
+tmp/
+temp/
+*.tmp
+*.bak.local
+
+# IMPORTANT: Keep these tracked where applicable:
+# README.md, requirements.txt, pyproject.toml, Dockerfile,
+# docker-compose.yml, infra/**/*.bicep, infra/servicebus-emulator/config.json,
+# .github/workflows/*, .env.example, and source/tests.
+# .gitignore does not untrack files that have already been committed.
