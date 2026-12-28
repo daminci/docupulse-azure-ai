@@ -7,16 +7,16 @@ from azure.storage.blob import BlobServiceClient
 from azure.cosmos import CosmosClient
 from openai import AzureOpenAI
 from pypdf import PdfReader
+from pathlib import Path
+from azure.cosmos import CosmosClient
+from azure.cosmos.documents import SSLConfiguration
+from datetime import datetime, timezone
+
 
 app = func.FunctionApp()
 
 blob_service = BlobServiceClient.from_connection_string(os.getenv("AZURE_STORAGE_CONNECTION_STRING"))
 # cosmos_client = CosmosClient(os.getenv("COSMOS_ENDPOINT"), credential=os.getenv("COSMOS_KEY"))
-
-from pathlib import Path
-from azure.cosmos import CosmosClient
-from azure.cosmos.documents import SSLConfiguration
-from datetime import datetime, timezone
 
 COSMOS_IS_EMULATOR = os.getenv(
     "COSMOS_IS_EMULATOR", "false"
@@ -102,7 +102,12 @@ def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 150) -> list[st
 """ Add "ServiceBusConnection": "<your-connection-string>" 
 to your Azure Function's local.settings.json (or App Settings)."""
 
-def update_document_status(doc_id, status, chunk_count=None):
+def update_document_status(
+    doc_id: str,
+    status: str,
+    chunk_count: int | None = None,
+    error_message: str | None = None
+):
     document = documents_container.read_item(
         item=doc_id,
         partition_key=doc_id
@@ -114,6 +119,11 @@ def update_document_status(doc_id, status, chunk_count=None):
     if chunk_count is not None:
         document["chunk_count"] = chunk_count
 
+    if error_message is not None:
+        document["error_message"] = error_message
+    elif status == "completed":
+        document.pop("error_message", None)
+
     documents_container.replace_item(
         item=doc_id,
         body=document
@@ -122,52 +132,74 @@ def update_document_status(doc_id, status, chunk_count=None):
 @app.service_bus_queue_trigger(
     arg_name="azservicebus",
     queue_name="doc-processing-queue",
-    connection="ServiceBusConnection" 
+    connection="ServiceBusConnection"
 )
 def vectorize_document(azservicebus: func.ServiceBusMessage):
     msg = json.loads(azservicebus.get_body().decode("utf-8"))
     blob_name = msg["blob_name"]
     filename = msg["filename"]
     doc_id = msg["doc_id"]
-    update_document_status(doc_id, "processing")
-    logging.info(f"Processing document: {blob_name}")
 
-    # 1. Download file from Blob Storage
-    blob_client = blob_service.get_blob_client(container="documents", blob=blob_name)
-    raw_bytes = blob_client.download_blob().readall()
+    try:
+        update_document_status(doc_id, "processing")
+        
+        if (
+            os.getenv("DOCUPULSE_AI_MODE") == "mock"
+            and os.getenv("DOCUPULSE_TEST_FAILURE") == "true"
+        ):
+            raise RuntimeError("Intentional DocuPulse test failure")
+        
+        logging.info(f"Processing document: {blob_name}")
 
-    # 2. Extract text (supports PDF and plain text)
-    if filename.lower().endswith(".pdf"):
-        reader = PdfReader(io.BytesIO(raw_bytes))
-        full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
-    else:
-        full_text = raw_bytes.decode("utf-8", errors="ignore")
+        # 1. Download file from Blob Storage
+        blob_client = blob_service.get_blob_client(container="documents", blob=blob_name)
+        raw_bytes = blob_client.download_blob().readall()
 
-    chunks = chunk_text(full_text)
+        # 2. Extract text (supports PDF and plain text)
+        if filename.lower().endswith(".pdf"):
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        else:
+            full_text = raw_bytes.decode("utf-8", errors="ignore")
 
-    # 3. Generate embeddings and upsert into Cosmos DB
-    for idx, chunk in enumerate(chunks):
-        """ emb_resp = aoai_client.embeddings.create(
-            input=chunk,
-            model=os.getenv("AZURE_OPENAI_EMBED_DEPLOYMENT", "text-embedding-3-small")
+        chunks = chunk_text(full_text)
+
+        # 3. Generate embeddings and upsert into Cosmos DB
+        for idx, chunk in enumerate(chunks):
+            vector = generate_embedding(chunk)
+
+            container.upsert_item({
+                "id": f"{doc_id}_{idx}",
+                "doc_id": doc_id,
+                "filename": filename,
+                "chunk_index": idx,
+                "chunk_text": chunk,
+                "embedding": vector
+            })
+
+        update_document_status(
+            doc_id,
+            "completed",
+            chunk_count=len(chunks)
         )
-        vector = emb_resp.data[0].embedding """
+    except Exception:
+        logging.exception(
+            "Document processing failed: %s",
+            doc_id
+        )
 
-        vector = generate_embedding(chunk)
+        try:
+            update_document_status(
+                doc_id,
+                "retrying",
+                error_message="Document processing failed; retry pending"
+            )
+        except Exception:
+            logging.exception(
+                "Unable to update retry status for %s",
+                doc_id
+            )
 
-        container.upsert_item({
-            "id": f"{doc_id}_{idx}",
-            "doc_id": doc_id,
-            "filename": filename,   
-            "chunk_index": idx,
-            "chunk_text": chunk,
-            "embedding": vector
-        })
-
-    update_document_status(
-        doc_id,
-        "completed",
-        chunk_count=len(chunks)
-    )
+        raise
 
     logging.info(f"Successfully vectorized {len(chunks)} chunks for {filename}")
