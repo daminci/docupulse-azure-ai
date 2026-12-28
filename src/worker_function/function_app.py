@@ -1,7 +1,6 @@
 import os
 import io
 import json
-import uuid
 import logging
 import azure.functions as func
 from azure.storage.blob import BlobServiceClient
@@ -17,6 +16,7 @@ blob_service = BlobServiceClient.from_connection_string(os.getenv("AZURE_STORAGE
 from pathlib import Path
 from azure.cosmos import CosmosClient
 from azure.cosmos.documents import SSLConfiguration
+from datetime import datetime, timezone
 
 COSMOS_IS_EMULATOR = os.getenv(
     "COSMOS_IS_EMULATOR", "false"
@@ -51,6 +51,12 @@ cosmos_client = CosmosClient(
 )
 
 container = cosmos_client.get_database_client("docupulse").get_container_client("vectors")
+documents_container = (
+    cosmos_client
+    .get_database_client("docupulse")
+    .get_container_client("documents")
+)
+
 
 import hashlib
 
@@ -96,18 +102,34 @@ def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 150) -> list[st
 """ Add "ServiceBusConnection": "<your-connection-string>" 
 to your Azure Function's local.settings.json (or App Settings)."""
 
+def update_document_status(doc_id, status, chunk_count=None):
+    document = documents_container.read_item(
+        item=doc_id,
+        partition_key=doc_id
+    )
+
+    document["status"] = status
+    document["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    if chunk_count is not None:
+        document["chunk_count"] = chunk_count
+
+    documents_container.replace_item(
+        item=doc_id,
+        body=document
+    )
+
 @app.service_bus_queue_trigger(
     arg_name="azservicebus",
     queue_name="doc-processing-queue",
     connection="ServiceBusConnection" 
 )
-
 def vectorize_document(azservicebus: func.ServiceBusMessage):
     msg = json.loads(azservicebus.get_body().decode("utf-8"))
     blob_name = msg["blob_name"]
     filename = msg["filename"]
     doc_id = msg["doc_id"]
-
+    update_document_status(doc_id, "processing")
     logging.info(f"Processing document: {blob_name}")
 
     # 1. Download file from Blob Storage
@@ -136,10 +158,16 @@ def vectorize_document(azservicebus: func.ServiceBusMessage):
         container.upsert_item({
             "id": f"{doc_id}_{idx}",
             "doc_id": doc_id,
-            "filename": filename,
+            "filename": filename,   
             "chunk_index": idx,
             "chunk_text": chunk,
             "embedding": vector
         })
+
+    update_document_status(
+        doc_id,
+        "completed",
+        chunk_count=len(chunks)
+    )
 
     logging.info(f"Successfully vectorized {len(chunks)} chunks for {filename}")
