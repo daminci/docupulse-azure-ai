@@ -41,7 +41,12 @@ def test_ask_endpoint_success():
 
         # Mock Cosmos DB vector query result
         mock_container.query_items.return_value = [
-            {"filename": "sample.txt", "text": "Azure Cosmos DB supports vector search.", "similarity": 0.95}
+            {
+                "doc_id": "123",
+                "filename": "sample.txt",
+                "chunk_text": "Azure Cosmos DB supports vector search.",
+                "similarity_score": 0.95
+            }
         ]
 
         # Mock Chat Completion response
@@ -54,4 +59,6 @@ def test_ask_endpoint_success():
         assert response.status_code == 200
         data = response.json()
         assert "Cosmos DB supports vector search" in data["answer"]
-        assert data["sources"] == ["sample.txt"]
+        assert data["sources"] == [
+            {"doc_id": "123", "filename": "sample.txt", "score": 0.95}
+        ]

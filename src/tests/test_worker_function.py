@@ -13,7 +13,7 @@ def test_chunk_text_overlap():
     assert len(chunks[0]) == 1000
 
 def test_vectorize_document_txt():
-    mock_msg = MagicMock()
+    mock_msg = MagicMock(application_properties={})
     mock_msg.get_body.return_value = json.dumps({
         "doc_id": "123",
         "blob_name": "123_notes.txt",
@@ -34,4 +34,4 @@ def test_vectorize_document_txt():
         mock_container.upsert_item.assert_called_once()
         upserted_doc = mock_container.upsert_item.call_args[0][0]
         assert upserted_doc["doc_id"] == "123"
-        assert upserted_doc["text"] == "Sample document text."
+        assert upserted_doc["chunk_text"] == "Sample document text."

@@ -9,19 +9,29 @@ from azure.cosmos import CosmosClient
 from openai import AzureOpenAI
 from datetime import datetime, timezone
 from azure.cosmos.exceptions import CosmosResourceNotFoundError
+from opentelemetry import propagate, trace
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+from api_telemetry import setup_telemetry
+from secret_settings import get_secret
+
+setup_telemetry()
+tracer = trace.get_tracer("docupulse.api")
 
 app = FastAPI(title="DocuPulse API Gateway")
+FastAPIInstrumentor.instrument_app(app, exclude_spans=["receive", "send"])
 
 # Environment Configuration, sunt citite din .env.example
-BLOB_CONN_STR = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
-SB_CONN_STR = os.getenv("SERVICE_BUS_CONNECTION_STRING")
+# Secrets come from Key Vault when KEY_VAULT_URL is set
+BLOB_CONN_STR = get_secret("AZURE_STORAGE_CONNECTION_STRING")
+SB_CONN_STR = get_secret("SERVICE_BUS_CONNECTION_STRING")
 COSMOS_ENDPOINT = os.getenv("COSMOS_ENDPOINT")
-COSMOS_KEY = os.getenv("COSMOS_KEY")
+COSMOS_KEY = get_secret("COSMOS_KEY")
 EMBED_DEPLOYMENT = os.getenv("AZURE_OPENAI_EMBED_DEPLOYMENT", "text-embedding-3-small")
 CHAT_DEPLOYMENT = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "gpt-4o")
 
 aoai_client = AzureOpenAI(
-    api_key=os.getenv("AZURE_OPENAI_KEY"),
+    api_key=get_secret("AZURE_OPENAI_KEY"),
     api_version="2024-06-01",
     azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT")
 )
@@ -77,8 +87,16 @@ async def upload_document(file: UploadFile = File(...)):
 
     # 2. Publish message to Service Bus Queue
     payload = json.dumps({"doc_id": doc_id, "blob_name": blob_name, "filename": file.filename})
+    trace.get_current_span().set_attribute("docupulse.doc_id", doc_id)
+
+    # Send the trace context along, so the worker continues the same trace
+    trace_context = {}
+    propagate.inject(trace_context)
+
     with sb_client.get_queue_sender(queue_name="doc-processing-queue") as sender:
-        sender.send_messages(ServiceBusMessage(payload))
+        sender.send_messages(
+            ServiceBusMessage(payload, application_properties=trace_context)
+        )
 
     return {"doc_id": doc_id, "blob_name": blob_name, "status": "queued"}
 
@@ -105,11 +123,13 @@ async def ask_question(payload: AskRequest):
         {"name": "@top_k", "value": payload.top_k},
         {"name": "@embedding", "value": query_vector}
     ]
-    results = list(container.query_items(
-        query=query,
-        parameters=parameters,
-        enable_cross_partition_query=True
-    ))
+    with tracer.start_as_current_span("vector search") as span:
+        results = list(container.query_items(
+            query=query,
+            parameters=parameters,
+            enable_cross_partition_query=True
+        ))
+        span.set_attribute("docupulse.result_count", len(results))
 
     if not results:
         return {"answer": "No relevant documents found to answer your question.", "sources": []}
@@ -118,24 +138,25 @@ async def ask_question(payload: AskRequest):
     context_blocks = [f"[{r['filename']}]: {r['chunk_text']}" for r in results]
     context_text = "\n\n".join(context_blocks)
 
-    chat_resp = aoai_client.chat.completions.create(
-        model=CHAT_DEPLOYMENT,
-        temperature=0.2,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You are a helpful assistant. Answer the user's question using ONLY "
-                    "the provided document excerpts. If the answer is not in the context, "
-                    "say you do not have enough information."
-                )
-            },
-            {
-                "role": "user",
-                "content": f"Context:\n{context_text}\n\nQuestion: {payload.question}"
-            }
-        ]
-    )
+    with tracer.start_as_current_span("generate answer"):
+        chat_resp = aoai_client.chat.completions.create(
+            model=CHAT_DEPLOYMENT,
+            temperature=0.2,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a helpful assistant. Answer the user's question using ONLY "
+                        "the provided document excerpts. If the answer is not in the context, "
+                        "say you do not have enough information."
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": f"Context:\n{context_text}\n\nQuestion: {payload.question}"
+                }
+            ]
+        )
 
     return {
         "answer": chat_resp.choices[0].message.content,

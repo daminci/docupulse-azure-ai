@@ -9,3 +9,9 @@ azure-cosmos>=4.9.0
 
 openai>=1.55.0
 pypdf>=5.1.0
+
+azure-identity>=1.19.0
+azure-keyvault-secrets>=4.9.0
+azure-monitor-opentelemetry>=1.6.0
+opentelemetry-exporter-otlp-proto-http>=1.27.0
+opentelemetry-instrumentation-fastapi>=0.48b0

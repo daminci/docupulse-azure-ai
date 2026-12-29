@@ -11,7 +11,12 @@ from pathlib import Path
 from azure.cosmos import CosmosClient
 from azure.cosmos.documents import SSLConfiguration
 from datetime import datetime, timezone
+from opentelemetry import propagate, trace
 
+from worker_telemetry import setup_telemetry
+
+setup_telemetry()
+tracer = trace.get_tracer("docupulse.worker")
 
 app = func.FunctionApp()
 
@@ -140,6 +145,19 @@ def vectorize_document(azservicebus: func.ServiceBusMessage):
     filename = msg["filename"]
     doc_id = msg["doc_id"]
 
+    # Continue the trace that the API started when it queued the message
+    trace_context = propagate.extract(azservicebus.application_properties or {})
+
+    with tracer.start_as_current_span(
+        "process document",
+        context=trace_context,
+        kind=trace.SpanKind.CONSUMER,
+        attributes={"docupulse.doc_id": doc_id}
+    ):
+        process_document(doc_id, blob_name, filename)
+
+
+def process_document(doc_id: str, blob_name: str, filename: str):
     try:
         update_document_status(doc_id, "processing")
         
@@ -165,8 +183,11 @@ def vectorize_document(azservicebus: func.ServiceBusMessage):
         chunks = chunk_text(full_text)
 
         # 3. Generate embeddings and upsert into Cosmos DB
+        trace.get_current_span().set_attribute("docupulse.chunk_count", len(chunks))
+
         for idx, chunk in enumerate(chunks):
-            vector = generate_embedding(chunk)
+            with tracer.start_as_current_span("generate embedding"):
+                vector = generate_embedding(chunk)
 
             container.upsert_item({
                 "id": f"{doc_id}_{idx}",

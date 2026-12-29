@@ -80,3 +80,56 @@ union requests, dependencies, traces, exceptions
 | project timestamp, itemType, cloud_RoleName, name, message, duration, success
 | order by timestamp asc
 ```
+
+---
+
+## Secrets: Azure Key Vault
+
+Locally, nothing changes: secrets come from `.env` and `local.settings.json`. In Azure, both apps share one managed identity with the **Key Vault Secrets User** role, and use the vault in two different ways:
+
+| | API Gateway | Worker Function |
+| :--- | :--- | :--- |
+| **How** | Key Vault SDK (`src/api_gateway/secret_settings.py`) | Key Vault references in the app settings (`infra/main.bicep`) |
+| **Turned on by** | `KEY_VAULT_URL` | `@Microsoft.KeyVault(SecretUri=...)` as the setting's value |
+| **New secret version is used** | When the app restarts | Within 24 hours, or after any app settings change |
+
+`COSMOS_KEY` is stored in the vault as `cosmos-key`, because secret names cannot contain underscores.
+
+### Rotating the Cosmos DB key without downtime
+
+1. Store the **secondary** key as a new version of `cosmos-key`.
+2. Restart both apps, so that they use it.
+3. Regenerate the **primary** key. Nothing is using it any more.
+
+```bash
+az keyvault secret set --vault-name <vault> --name cosmos-key --value <secondary-key>
+az containerapp revision restart -g docupulse-rg -n docupulse-api --revision <revision>
+az functionapp config appsettings set -g docupulse-rg -n <worker> --settings SECRETS_REFRESHED=$(date +%s)
+az cosmosdb keys regenerate -g docupulse-rg -n <cosmos-account> --key-kind primary
+```
+
+---
+
+## Tracing: OpenTelemetry
+
+One upload produces one trace across both services. The API adds the W3C `traceparent` to the Service Bus message, and the worker continues from it:
+
+```text
+POST /upload                  docupulse-api
+  └── process document        docupulse-worker
+        └── generate embedding
+```
+
+| Setting | Traces go to |
+| :--- | :--- |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | Application Insights, where the KQL queries above work |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | A local viewer such as Jaeger |
+| neither | Nowhere, tracing is off |
+
+### Viewing traces locally
+
+```bash
+docker run --rm -d --name docupulse-jaeger -p 127.0.0.1:16686:16686 -p 127.0.0.1:4318:4318 jaegertracing/jaeger:latest
+```
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to `http://localhost:4318` in `local.settings.json`, and to `http://host.docker.internal:4318` in `.env.docker`. Upload a document, then open http://localhost:16686.
