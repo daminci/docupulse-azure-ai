@@ -1,0 +1,21 @@
+properties:
+  template:
+    scale:
+      minReplicas: 0
+      maxReplicas: 5
+      rules:
+        # Rule 1: Scale based on concurrent HTTP requests
+        - name: http-scaling
+          http:
+            metadata:
+              concurrentRequests: "10"
+        # Rule 2: Scale based on Azure Service Bus queue length (Preview for Week 3)
+        - name: servicebus-queue-scaling
+          custom:
+            type: azure-servicebus
+            metadata:
+              queueName: doc-ingestion-queue
+              messageCount: "5" # Spin up 1 new replica per 5 waiting messages
+            auth:
+              - secretRef: sb-conn-string
+                triggerParameter: connection
