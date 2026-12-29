@@ -4,12 +4,15 @@ param location string = resourceGroup().location
 @description('Base name prefix for resources')
 param projectName string = 'docupulse'
 
+@description('API image, such as <acr>.azurecr.io/api-gateway:<tag>. Empty deploys a sample page until the pipeline pushes the real image.')
+param apiImage string = ''
+
 @description('Azure OpenAI endpoint. The Azure OpenAI resource is not created here.')
-param openAiEndpoint string = ''
+param openAiEndpoint string
 
 @secure()
-@description('Azure OpenAI key, stored in Key Vault. Pass it on the command line, never in parameters.json.')
-param openAiKey string = ''
+@description('Azure OpenAI key, stored in Key Vault. Never put it in parameters.json: the CLI asks for it.')
+param openAiKey string
 
 var suffix = uniqueString(resourceGroup().id)
 
@@ -43,7 +46,7 @@ resource serviceBusQueue 'Microsoft.ServiceBus/namespaces/queues@2022-10-01-prev
   name: 'doc-processing-queue'
 }
 
-// 3. Cosmos DB Account, Database & Vector-Enabled Container
+// 3. Cosmos DB Account, Database, Vector-Enabled Container & Document Status Container
 resource cosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
   name: '${projectName}-cosmos-${suffix}'
   location: location
@@ -71,7 +74,7 @@ resource cosmosDb 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-05-15
   }
 }
 
-resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-05-15' = {
+resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = {
   parent: cosmosDb
   name: 'vectors'
   properties: {
@@ -85,6 +88,32 @@ resource cosmosContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
         indexingMode: 'consistent'
         includedPaths: [ { path: '/*' } ]
         excludedPaths: [ { path: '/embedding/*' } ]
+        vectorIndexes: [ { path: '/embedding', type: 'quantizedFlat' } ]
+      }
+      // Must match the embedding model: text-embedding-3-small returns 1536 numbers
+      vectorEmbeddingPolicy: {
+        vectorEmbeddings: [
+          {
+            path: '/embedding'
+            dataType: 'float32'
+            dimensions: 1536
+            distanceFunction: 'cosine'
+          }
+        ]
+      }
+    }
+  }
+}
+
+resource cosmosDocumentsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = {
+  parent: cosmosDb
+  name: 'documents'
+  properties: {
+    resource: {
+      id: 'documents'
+      partitionKey: {
+        paths: [ '/doc_id' ]
+        kind: 'Hash'
       }
     }
   }
@@ -164,7 +193,7 @@ resource cosmosSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   properties: { value: cosmosAccount.listKeys().primaryMasterKey }
 }
 
-resource openAiSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = if (!empty(openAiKey)) {
+resource openAiSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   parent: keyVault
   name: 'azure-openai-key'
   properties: { value: openAiKey }
@@ -197,7 +226,7 @@ resource apiGatewayApp 'Microsoft.App/containerApps@2024-03-01' = {
     configuration: {
       ingress: {
         external: true
-        targetPort: 8000
+        targetPort: empty(apiImage) ? 80 : 8000 // the sample page listens on 80
       }
       registries: [
         {
@@ -217,7 +246,7 @@ resource apiGatewayApp 'Microsoft.App/containerApps@2024-03-01' = {
       containers: [
         {
           name: 'api-gateway'
-          image: 'https://microsoft.com' // Replaced by CI/CD
+          image: empty(apiImage) ? 'mcr.microsoft.com/k8se/quickstart:latest' : apiImage
           resources: {
             cpu: json('0.5')
             memory: '1Gi'
@@ -303,10 +332,10 @@ resource workerFunction 'Microsoft.Web/sites@2023-12-01' = {
         }
         {
           name: 'AZURE_OPENAI_KEY'
-          value: '@Microsoft.KeyVault(SecretUri=${keyVault.properties.vaultUri}secrets/azure-openai-key)'
+          value: '@Microsoft.KeyVault(SecretUri=${openAiSecret.properties.secretUri})'
         }
       ]
     }
   }
-  dependsOn: [ secretsUserAssignment, openAiSecret ]
+  dependsOn: [ secretsUserAssignment ]
 }

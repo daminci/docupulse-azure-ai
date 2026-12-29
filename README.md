@@ -133,3 +133,45 @@ docker run --rm -d --name docupulse-jaeger -p 127.0.0.1:16686:16686 -p 127.0.0.1
 ```
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to `http://localhost:4318` in `local.settings.json`, and to `http://host.docker.internal:4318` in `.env.docker`. Upload a document, then open http://localhost:16686.
+
+---
+
+## Deploying to Azure
+
+> **This costs money.** The container registry is billed while it exists, and the other services as you use them. Delete everything when you finish practising: `az group delete -n docupulse-rg`
+
+You need an Azure OpenAI resource with `text-embedding-3-small` and `gpt-4o` deployments. It is not created here.
+
+### 1. Create the resources
+
+Replace the location and endpoint. The CLI asks for the Azure OpenAI key, so it stays out of your command history.
+
+```bash
+az group create -n docupulse-rg -l westeurope
+az deployment group create -g docupulse-rg --template-file infra/main.bicep --parameters infra/parameters.json --parameters openAiEndpoint=https://<resource>.openai.azure.com/
+```
+
+### 2. Let GitHub deploy
+
+GitHub signs in with OpenID Connect, so no Azure password is stored. `infra/github-credential.json` allows only the `main` branch of this repository.
+
+```bash
+az ad app create --display-name docupulse-github --query appId -o tsv
+az ad sp create --id <app-id>
+az ad app federated-credential create --id <app-id> --parameters infra/github-credential.json
+az role assignment create --assignee <app-id> --role Contributor --scope /subscriptions/<subscription-id>/resourceGroups/docupulse-rg
+
+gh variable set AZURE_TENANT_ID --body <tenant-id>
+gh variable set AZURE_SUBSCRIPTION_ID --body <subscription-id>
+gh variable set AZURE_CLIENT_ID --body <app-id>
+```
+
+`az account show` prints the subscription and tenant IDs. Until `AZURE_CLIENT_ID` is set, the pipeline only runs the tests.
+
+### 3. Deploy the code
+
+```bash
+gh workflow run deploy.yml
+```
+
+If you deploy `main.bicep` again later, run the pipeline afterwards. The template resets the API to the sample page and the worker's settings to its own list.
