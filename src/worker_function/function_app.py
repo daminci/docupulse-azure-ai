@@ -4,6 +4,7 @@ import json
 import logging
 import uuid
 import azure.functions as func
+from azure.servicebus import ServiceBusClient, ServiceBusMessage
 from azure.storage.blob import BlobServiceClient
 from azure.cosmos import CosmosClient
 from openai import AzureOpenAI
@@ -151,14 +152,17 @@ def update_document_status(
 
 PROCESSING_LEASE_SECONDS = 300
 
+QUEUE_NAME = "doc-processing-queue"
+MAX_BUSY_DEFERRALS = 10
+
 
 def try_claim_document(doc_id: str, owner: str) -> str:
     """
     Atomically claim a document for processing.
 
-    Returns True if this worker acquired the claim.
-    Returns False if the document is completed or
-    another worker currently owns it.
+    Returns "claimed" if this worker acquired the claim,
+    "completed" if the document is already done, or
+    "busy" if another worker currently owns it.
     """
 
     document = documents_container.read_item(
@@ -389,9 +393,50 @@ def update_owned_document_status(
         raise
 
 
+def defer_busy_message(azservicebus: func.ServiceBusMessage, doc_id: str):
+    """
+    Queue a delayed copy of a message whose document is busy.
+
+    The current owner may have crashed, so the message must not be lost.
+    The copy arrives after the current lease would have expired.
+    A copy starts with a new delivery count, so the number of copies is
+    limited. After that, the error lets Service Bus dead-letter the message.
+    """
+
+    properties = dict(azservicebus.application_properties or {})
+    deferrals = int(properties.get("busy_deferrals", 0)) + 1
+
+    if deferrals > MAX_BUSY_DEFERRALS:
+        raise RuntimeError(
+            f"Document {doc_id} is still busy after "
+            f"{MAX_BUSY_DEFERRALS} deferrals"
+        )
+
+    properties["busy_deferrals"] = deferrals
+
+    with ServiceBusClient.from_connection_string(
+        os.environ["ServiceBusConnection"]
+    ) as client:
+        with client.get_queue_sender(queue_name=QUEUE_NAME) as sender:
+            sender.schedule_messages(
+                ServiceBusMessage(
+                    azservicebus.get_body(),
+                    application_properties=properties,
+                ),
+                datetime.now(timezone.utc)
+                + timedelta(seconds=PROCESSING_LEASE_SECONDS),
+            )
+
+    logging.info(
+        "Document %s is busy; retry %s scheduled.",
+        doc_id,
+        deferrals,
+    )
+
+
 @app.service_bus_queue_trigger(
     arg_name="azservicebus",
-    queue_name="doc-processing-queue",
+    queue_name=QUEUE_NAME,
     connection="ServiceBusConnection"
 )
 def vectorize_document(azservicebus: func.ServiceBusMessage):
@@ -416,10 +461,7 @@ def vectorize_document(azservicebus: func.ServiceBusMessage):
         return
 
     if claim_result == "busy":
-        logging.info(
-            "Document %s has an active processing claim.",
-            doc_id
-        )
+        defer_busy_message(azservicebus, doc_id)
         return
 
     if claim_result != "claimed":

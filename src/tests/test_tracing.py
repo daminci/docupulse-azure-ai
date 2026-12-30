@@ -8,7 +8,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from src.tests.test_api_gateway import client
-from src.tests.test_worker_function import vectorize_document
+from src.tests.test_worker_function import FakeDocuments, vectorize_document
 
 exporter = InMemorySpanExporter()
 provider = TracerProvider()
@@ -32,7 +32,7 @@ def upload_and_get_message():
 
 def process(message, **blob):
     with patch("src.worker_function.function_app.blob_service") as blobs, \
-         patch("src.worker_function.function_app.documents_container"), \
+         patch("src.worker_function.function_app.documents_container", FakeDocuments()), \
          patch("src.worker_function.function_app.container"), \
          patch("src.worker_function.function_app.generate_embedding", return_value=[0.1]):
         blobs.get_blob_client.return_value.download_blob.return_value.readall.configure_mock(**blob)
