@@ -1,10 +1,10 @@
-import os
 import json
+import os
 import uuid
 
 from azure.servicebus import ServiceBusClient, ServiceBusMessage
 
-DOC_ID = "38d491c8-cdd9-4070-90e7-0387dbefbe4d"
+DOC_ID = "8b521811-4456-4d5e-8686-a8bf78097258"
 
 payload = {
     "doc_id": DOC_ID,
@@ -14,19 +14,14 @@ payload = {
 
 connection_string = os.environ["ServiceBusConnection"]
 
-with ServiceBusClient.from_connection_string(
-    connection_string
-) as client:
-
-    with client.get_queue_sender(
-        queue_name="doc-processing-queue"
-    ) as sender:
-
-        sender.send_messages(
-            ServiceBusMessage(
-                json.dumps(payload),
-                message_id=f"duplicate-test-{uuid.uuid4()}",
-            )
+with ServiceBusClient.from_connection_string(connection_string) as client, client.get_queue_sender(
+    queue_name="doc-processing-queue"
+) as sender:
+    sender.send_messages(
+        ServiceBusMessage(
+            json.dumps(payload),
+            message_id=f"duplicate-test-{uuid.uuid4()}",
         )
+    )
 
 print("Duplicate processing message published.")
