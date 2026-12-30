@@ -1,0 +1,15 @@
+# PostgreSQL with the pgvector extension, for this lab only.
+name: pgvector-lab
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 2s
+      retries: 30
+    environment:
+      POSTGRES_PASSWORD: local-lab-only
+      POSTGRES_DB: lab
+    ports:
+      - "127.0.0.1:5433:5432"
