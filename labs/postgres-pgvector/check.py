@@ -7,7 +7,7 @@ from pgvector.psycopg import register_vector
 
 import exercises
 
-DATABASE = "postgresql://postgres:local-lab-only@127.0.0.1:5433/lab"
+DATABASE = "postgresql://postgres:local-lab-only@127.0.0.1:5434/lab"
 
 # Each number says how much the text is about: [animals, money, computers]
 CHUNKS = [
